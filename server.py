@@ -1,7 +1,7 @@
 """
 Jenkins MCP Server — Main Entry Point.
 
-Author: Pawan Gunjkar (pawangunjkar@gamil.com)
+Author: Pawan Gunjkar (pawangunjkar@gmail.com)
 
 A comprehensive MCP server providing 53 tools across 10 categories
 for managing Jenkins CI/CD servers via AI assistants.
@@ -12,8 +12,10 @@ Usage:
 """
 
 import os
+import re
 import sys
 import json
+from xml.sax.saxutils import escape as xml_escape, quoteattr as xml_quoteattr
 from mcp.server.fastmcp import FastMCP
 
 from jenkins_client import JenkinsClient
@@ -367,15 +369,19 @@ def jenkins_copy_job(
     Copy/clone an existing Jenkins job to a new name.
 
     The new job will have identical configuration to the source.
+    Both names may include folders, e.g. 'team/api-build' → 'team/api-build-copy'.
 
     Args:
-        source_job: Name of the job to copy
-        new_name: Name for the new job
+        source_job: Full name of the job to copy (use 'folder/job-name' for jobs in folders)
+        new_name: Name for the new job; a 'folder/' prefix creates it inside that folder
         session_name: Jenkins session to use
     """
+    new_name = new_name.strip("/")
+    folder, _, leaf = new_name.rpartition("/")
+    base_path = _jenkins.job_path(folder) if folder else ""
     _, error = _jenkins.post(
-        "/createItem",
-        params={"name": new_name, "from": source_job, "mode": "copy"},
+        f"{base_path}/createItem",
+        form={"name": leaf, "from": "/" + source_job.strip("/"), "mode": "copy"},
         session_name=session_name,
     )
     if error:
@@ -519,19 +525,39 @@ def jenkins_build(
             params = json.loads(parameters)
         except json.JSONDecodeError:
             return f"❌ Invalid JSON parameters: {parameters}\nExpected format: {{\"PARAM1\": \"value1\", \"PARAM2\": \"value2\"}}"
+        if not isinstance(params, dict):
+            return "❌ parameters must be a JSON object, e.g. {\"BRANCH\": \"main\"}"
 
-        _, error = _jenkins.post(
+        # Parameters go in the form body, not the URL, so values never land in access logs.
+        form = {
+            str(k): ("true" if v is True else "false" if v is False else str(v))
+            for k, v in params.items()
+        }
+        response, error = _jenkins.post_response(
             f"{path}/buildWithParameters",
-            params=params,
+            form=form,
             session_name=session_name,
         )
     else:
-        _, error = _jenkins.post(f"{path}/build", session_name=session_name)
+        response, error = _jenkins.post_response(f"{path}/build", session_name=session_name)
 
     if error:
         return error
 
-    return f"✅ Build triggered for '{job_name}'." + (f"\n  Parameters: {parameters}" if parameters else "")
+    lines = [f"✅ Build triggered for '{job_name}'."]
+    if parameters:
+        lines.append(f"  Parameters: {', '.join(sorted(params))} (values not echoed)")
+    queue_id = _queue_id_from_location(response.headers.get("Location", "") if response is not None else "")
+    if queue_id:
+        lines.append(f"  Queue item: #{queue_id}")
+        lines.append(f"  💡 Use jenkins_get_queue_item(queue_id={queue_id}) to get the build number once it starts.")
+    return "\n".join(lines)
+
+
+def _queue_id_from_location(location: str) -> str:
+    """Extract the queue item id from a Location header like '.../queue/item/123/'."""
+    match = re.search(r"/queue/item/(\d+)", location or "")
+    return match.group(1) if match else ""
 
 
 @mcp.tool()
@@ -607,26 +633,45 @@ def jenkins_get_build_log(
     """
     Get console output (build log) for a specific build.
 
-    Returns the full console text output of the build.
+    With start_line=0 the END of the log is returned when it is larger than 50 KB,
+    because failures are usually at the bottom. Pass the 'next offset' printed in
+    the response as start_line to follow a running build incrementally.
 
     Args:
         job_name: Full job name
         build_number: Build number (0 = last build)
-        start_line: Start offset in bytes for progressive output (default: 0 = from beginning)
+        start_line: Byte offset for progressive output (0 = whole log, tail kept if large)
         session_name: Jenkins session to use
     """
     path = _jenkins.job_path(job_name)
     build = build_number if build_number > 0 else "lastBuild"
+    build_label = f"#{build_number}" if build_number > 0 else "last build"
 
-    data, error = _jenkins.get(
+    if start_line > 0:
+        data, headers, error = _jenkins.get_text(
+            f"{path}/{build}/logText/progressiveText",
+            params={"start": str(int(start_line))},
+            session_name=session_name,
+            keep="head",
+        )
+        if error:
+            return error
+        next_offset = headers.get("x-text-size") or headers.get("X-Text-Size") or "?"
+        more = (headers.get("x-more-data") or headers.get("X-More-Data") or "").lower() == "true"
+        status = "build still running — call again with this offset" if more else "end of log"
+        return (
+            f"📜 Console Output — {job_name} ({build_label}) from byte {start_line}:\n\n{data}\n\n"
+            f"ℹ️ Next offset: {next_offset} ({status})"
+        )
+
+    data, headers, error = _jenkins.get_text(
         f"{path}/{build}/consoleText",
         session_name=session_name,
-        raw=True,
+        keep="tail",
     )
     if error:
         return error
 
-    build_label = f"#{build_number}" if build_number > 0 else "last build"
     return f"📜 Console Output — {job_name} ({build_label}):\n\n{data}"
 
 
@@ -809,9 +854,14 @@ def jenkins_get_queue_item(queue_id: int, session_name: str = "default") -> str:
     lines.append(f"  • Blocked: {data.get('blocked', False)}")
     lines.append(f"  • Buildable: {data.get('buildable', False)}")
     lines.append(f"  • Stuck: {data.get('stuck', False)}")
+    if data.get("cancelled"):
+        lines.append("  • Cancelled: True")
     why = data.get("why")
     if why:
         lines.append(f"  • Reason: {why}")
+    executable = data.get("executable") or {}
+    if executable.get("number"):
+        lines.append(f"  • Started as build #{executable['number']} ({executable.get('url', '')})")
 
     return "\n".join(lines)
 
@@ -907,14 +957,8 @@ def jenkins_get_node_info(node_name: str, session_name: str = "default") -> str:
         node_name: Node name (use '(built-in)' or '(master)' for the master node)
         session_name: Jenkins session to use
     """
-    # Handle built-in node naming
-    if node_name.lower() in ("(built-in)", "(master)", "master", "built-in"):
-        api_name = "(built-in)"
-    else:
-        api_name = node_name
-
     data, error = _jenkins.get(
-        f"/computer/{api_name}/api/json",
+        f"{_jenkins.node_path(node_name)}/api/json",
         session_name=session_name,
     )
     if error:
@@ -943,23 +987,43 @@ def jenkins_enable_node(node_name: str, session_name: str = "default") -> str:
     """
     Bring a Jenkins node/agent back online.
 
+    Safe to call repeatedly: a node that is already online is left unchanged.
+
     Args:
         node_name: Node name to enable
         session_name: Jenkins session to use
     """
-    if node_name.lower() in ("(built-in)", "(master)", "master", "built-in"):
-        api_name = "(built-in)"
-    else:
-        api_name = node_name
+    return _set_node_offline(node_name, offline=False, reason="", session_name=session_name)
 
-    _, error = _jenkins.post(
-        f"/computer/{api_name}/toggleOffline",
-        params={"offlineMessage": ""},
-        session_name=session_name,
-    )
+
+def _set_node_offline(node_name: str, offline: bool, reason: str, session_name: str) -> str:
+    """Put a node into the requested state. Jenkins only offers a toggle, so read the state first."""
+    node = _jenkins.node_path(node_name)
+    data, error = _jenkins.get(f"{node}/api/json?tree=temporarilyOffline,offline", session_name=session_name)
     if error:
         return error
 
+    currently_offline = bool(data.get("temporarilyOffline"))
+    if currently_offline == offline:
+        state = "offline" if offline else "online"
+        note = ""
+        if not offline and data.get("offline"):
+            note = " (it is not marked offline by an operator, but its agent is disconnected)"
+        return f"ℹ️ Node '{node_name}' is already {state}{note}. No change made."
+
+    if offline:
+        _, error = _jenkins.post(
+            f"{node}/toggleOffline",
+            form={"offlineMessage": reason},
+            session_name=session_name,
+        )
+        if error:
+            return error
+        return f"✅ Node '{node_name}' taken offline. Reason: {reason}"
+
+    _, error = _jenkins.post(f"{node}/toggleOffline", form={"offlineMessage": ""}, session_name=session_name)
+    if error:
+        return error
     return f"✅ Node '{node_name}' brought online."
 
 
@@ -972,25 +1036,14 @@ def jenkins_disable_node(
     """
     Take a Jenkins node/agent offline with a reason message.
 
+    Safe to call repeatedly: a node that is already offline is left unchanged.
+
     Args:
         node_name: Node name to disable
         reason: Reason for taking offline (displayed in Jenkins UI)
         session_name: Jenkins session to use
     """
-    if node_name.lower() in ("(built-in)", "(master)", "master", "built-in"):
-        api_name = "(built-in)"
-    else:
-        api_name = node_name
-
-    _, error = _jenkins.post(
-        f"/computer/{api_name}/toggleOffline",
-        params={"offlineMessage": reason},
-        session_name=session_name,
-    )
-    if error:
-        return error
-
-    return f"✅ Node '{node_name}' taken offline. Reason: {reason}"
+    return _set_node_offline(node_name, offline=True, reason=reason, session_name=session_name)
 
 
 @mcp.tool()
@@ -1002,13 +1055,8 @@ def jenkins_get_node_log(node_name: str, session_name: str = "default") -> str:
         node_name: Node name
         session_name: Jenkins session to use
     """
-    if node_name.lower() in ("(built-in)", "(master)", "master", "built-in"):
-        api_name = "(built-in)"
-    else:
-        api_name = node_name
-
     data, error = _jenkins.get(
-        f"/computer/{api_name}/logText/progressiveText",
+        f"{_jenkins.node_path(node_name)}/logText/progressiveText",
         session_name=session_name,
         raw=True,
     )
@@ -1109,7 +1157,7 @@ def jenkins_get_view(view_name: str, session_name: str = "default") -> str:
         session_name: Jenkins session to use
     """
     data, error = _jenkins.get(
-        f"/view/{view_name}/api/json?tree=name,url,description,jobs[name,color,url]",
+        f"/view/{_jenkins.seg(view_name)}/api/json?tree=name,url,description,jobs[name,color,url]",
         session_name=session_name,
     )
     if error:
@@ -1157,12 +1205,14 @@ def jenkins_create_view(
     }
     mode = mode_map.get(view_type.lower(), "hudson.model.ListView")
 
-    view_config = json.dumps({"name": view_name, "mode": mode})
+    # /createView is a form submission: name + mode, plus the same values as a 'json' field.
     _, error = _jenkins.post(
         "/createView",
-        params={"name": view_name},
-        data=view_config,
-        content_type="application/json",
+        form={
+            "name": view_name,
+            "mode": mode,
+            "json": json.dumps({"name": view_name, "mode": mode}),
+        },
         session_name=session_name,
     )
     if error:
@@ -1182,7 +1232,7 @@ def jenkins_delete_view(view_name: str, session_name: str = "default") -> str:
         view_name: View name to delete
         session_name: Jenkins session to use
     """
-    _, error = _jenkins.post(f"/view/{view_name}/doDelete", session_name=session_name)
+    _, error = _jenkins.post(f"/view/{_jenkins.seg(view_name)}/doDelete", session_name=session_name)
     if error:
         return error
 
@@ -1204,8 +1254,8 @@ def jenkins_add_job_to_view(
         session_name: Jenkins session to use
     """
     _, error = _jenkins.post(
-        f"/view/{view_name}/addJobToView",
-        params={"name": job_name},
+        f"/view/{_jenkins.seg(view_name)}/addJobToView",
+        form={"name": job_name},
         session_name=session_name,
     )
     if error:
@@ -1233,7 +1283,7 @@ def jenkins_list_credentials(
         session_name: Jenkins session to use
     """
     data, error = _jenkins.get(
-        f"/credentials/store/{store}/domain/{domain}/api/json?tree=credentials[id,displayName,typeName,description]",
+        f"{_credential_base(store, domain)}/api/json?tree=credentials[id,displayName,typeName,description]",
         session_name=session_name,
     )
     if error:
@@ -1271,7 +1321,7 @@ def jenkins_get_credential(
         session_name: Jenkins session to use
     """
     data, error = _jenkins.get(
-        f"/credentials/store/{store}/domain/{domain}/credential/{credential_id}/api/json",
+        f"{_credential_base(store, domain)}/credential/{_jenkins.seg(credential_id)}/api/json",
         session_name=session_name,
     )
     if error:
@@ -1288,6 +1338,55 @@ def jenkins_get_credential(
         lines.append(f"  • Username: {username}")
 
     return "\n".join(lines)
+
+
+def _credential_base(store: str, domain: str) -> str:
+    """URL prefix for a credential store/domain with each segment encoded."""
+    return f"/credentials/store/{_jenkins.seg(store)}/domain/{_jenkins.seg(domain)}"
+
+
+def _build_credential_xml(
+    credential_type: str,
+    credential_id: str,
+    username: str,
+    password: str,
+    secret: str,
+    description: str,
+) -> str:
+    """Build the credential XML with every value escaped, so '<', '&' and quotes are stored verbatim."""
+    e = xml_escape
+    kind = credential_type.lower()
+    if kind == "userpass":
+        return (
+            "<com.cloudbees.plugins.credentials.impl.UsernamePasswordCredentialsImpl>\n"
+            "  <scope>GLOBAL</scope>\n"
+            f"  <id>{e(credential_id)}</id>\n"
+            f"  <description>{e(description)}</description>\n"
+            f"  <username>{e(username)}</username>\n"
+            f"  <password>{e(password)}</password>\n"
+            "</com.cloudbees.plugins.credentials.impl.UsernamePasswordCredentialsImpl>"
+        )
+    if kind == "secret":
+        return (
+            "<org.jenkinsci.plugins.plaincredentials.impl.StringCredentialsImpl>\n"
+            "  <scope>GLOBAL</scope>\n"
+            f"  <id>{e(credential_id)}</id>\n"
+            f"  <description>{e(description)}</description>\n"
+            f"  <secret>{e(secret)}</secret>\n"
+            "</org.jenkinsci.plugins.plaincredentials.impl.StringCredentialsImpl>"
+        )
+    return (
+        "<com.cloudbees.jenkins.plugins.sshcredentials.impl.BasicSSHUserPrivateKey>\n"
+        "  <scope>GLOBAL</scope>\n"
+        f"  <id>{e(credential_id)}</id>\n"
+        f"  <description>{e(description)}</description>\n"
+        f"  <username>{e(username)}</username>\n"
+        '  <privateKeySource class="com.cloudbees.jenkins.plugins.sshcredentials.impl.'
+        'BasicSSHUserPrivateKey$DirectEntryPrivateKeySource">\n'
+        f"    <privateKey>{e(password)}</privateKey>\n"
+        "  </privateKeySource>\n"
+        "</com.cloudbees.jenkins.plugins.sshcredentials.impl.BasicSSHUserPrivateKey>"
+    )
 
 
 @mcp.tool()
@@ -1308,7 +1407,7 @@ def jenkins_create_credential(
     Args:
         credential_id: Unique ID for the credential
         credential_type: Type — 'userpass' (username/password), 'secret' (secret text), 'ssh' (SSH key)
-        username: Username (for 'userpass' type)
+        username: Username (for 'userpass' and 'ssh' types)
         password: Password (for 'userpass' type) or private key (for 'ssh' type)
         secret: Secret text (for 'secret' type)
         description: Description of the credential
@@ -1316,58 +1415,25 @@ def jenkins_create_credential(
         store: Credential store ('system' = system store)
         session_name: Jenkins session to use
     """
-    type_map = {
-        "userpass": "com.cloudbees.plugins.credentials.impl.UsernamePasswordCredentialsImpl",
-        "secret": "org.jenkinsci.plugins.plaincredentials.impl.StringCredentialsImpl",
-        "ssh": "com.cloudbees.jenkins.plugins.sshcredentials.impl.BasicSSHUserPrivateKey",
-    }
-
-    cls = type_map.get(credential_type.lower())
-    if not cls:
+    kind = credential_type.lower().strip()
+    if kind not in ("userpass", "secret", "ssh"):
         return f"❌ Invalid credential type '{credential_type}'. Valid types: userpass, secret, ssh"
+    if kind == "secret" and not secret:
+        return "❌ 'secret' credentials need the secret parameter."
+    if kind in ("userpass", "ssh") and not password:
+        return "❌ This credential type needs the password parameter (password or private key)."
 
-    if credential_type.lower() == "userpass":
-        xml = (
-            f'<com.cloudbees.plugins.credentials.impl.UsernamePasswordCredentialsImpl>\n'
-            f'  <scope>GLOBAL</scope>\n'
-            f'  <id>{credential_id}</id>\n'
-            f'  <description>{description}</description>\n'
-            f'  <username>{username}</username>\n'
-            f'  <password>{password}</password>\n'
-            f'</com.cloudbees.plugins.credentials.impl.UsernamePasswordCredentialsImpl>'
-        )
-    elif credential_type.lower() == "secret":
-        xml = (
-            f'<org.jenkinsci.plugins.plaincredentials.impl.StringCredentialsImpl>\n'
-            f'  <scope>GLOBAL</scope>\n'
-            f'  <id>{credential_id}</id>\n'
-            f'  <description>{description}</description>\n'
-            f'  <secret>{secret}</secret>\n'
-            f'</org.jenkinsci.plugins.plaincredentials.impl.StringCredentialsImpl>'
-        )
-    elif credential_type.lower() == "ssh":
-        xml = (
-            f'<com.cloudbees.jenkins.plugins.sshcredentials.impl.BasicSSHUserPrivateKey>\n'
-            f'  <scope>GLOBAL</scope>\n'
-            f'  <id>{credential_id}</id>\n'
-            f'  <description>{description}</description>\n'
-            f'  <username>{username}</username>\n'
-            f'  <privateKeySource class="com.cloudbees.jenkins.plugins.sshcredentials.impl.BasicSSHUserPrivateKey$DirectEntryPrivateKeySource">\n'
-            f'    <privateKey>{password}</privateKey>\n'
-            f'  </privateKeySource>\n'
-            f'</com.cloudbees.jenkins.plugins.sshcredentials.impl.BasicSSHUserPrivateKey>'
-        )
-
+    xml = _build_credential_xml(kind, credential_id, username, password, secret, description)
     _, error = _jenkins.post(
-        f"/credentials/store/{store}/domain/{domain}/createCredentials",
-        data=f"<com.cloudbees.plugins.credentials.impl.SystemCredentialsProvider_-StoreImpl>{xml}</com.cloudbees.plugins.credentials.impl.SystemCredentialsProvider_-StoreImpl>",
+        f"{_credential_base(store, domain)}/createCredentials",
+        data=xml,
         content_type="application/xml",
         session_name=session_name,
     )
     if error:
         return error
 
-    return f"✅ Credential '{credential_id}' created ({credential_type})."
+    return f"✅ Credential '{credential_id}' created ({kind})."
 
 
 @mcp.tool()
@@ -1387,7 +1453,7 @@ def jenkins_delete_credential(
         session_name: Jenkins session to use
     """
     _, error = _jenkins.post(
-        f"/credentials/store/{store}/domain/{domain}/credential/{credential_id}/doDelete",
+        f"{_credential_base(store, domain)}/credential/{_jenkins.seg(credential_id)}/doDelete",
         session_name=session_name,
     )
     if error:
@@ -1503,9 +1569,13 @@ def jenkins_install_plugin(
         version: Specific version to install (empty = latest)
         session_name: Jenkins session to use
     """
+    if not re.fullmatch(r"[A-Za-z0-9_.\-]+", plugin_name or ""):
+        return f"❌ Invalid plugin name '{plugin_name}'. Use the plugin short name, e.g. 'git'."
+    if version and not re.fullmatch(r"[A-Za-z0-9_.\-]+", version):
+        return f"❌ Invalid plugin version '{version}'."
     plugin_id = f"{plugin_name}@{version}" if version else f"{plugin_name}@latest"
 
-    xml_data = f'<jenkins><install plugin="{plugin_id}" /></jenkins>'
+    xml_data = f'<jenkins><install plugin={xml_quoteattr(plugin_id)} /></jenkins>'
     _, error = _jenkins.post(
         "/pluginManager/installNecessaryPlugins",
         data=xml_data,
@@ -1534,13 +1604,6 @@ def jenkins_list_available_plugins(
         query: Search query to filter plugins (empty = list all available)
         session_name: Jenkins session to use
     """
-    data, error = _jenkins.get(
-        "/pluginManager/api/json?tree=plugins[shortName]",
-        session_name=session_name,
-    )
-    if error:
-        return error
-
     # Get available plugins from update center
     uc_data, uc_error = _jenkins.get(
         "/updateCenter/coreSource/api/json?tree=availables[name,title,version,wiki]&depth=1",
@@ -1617,7 +1680,7 @@ def jenkins_create_folder(
     config_xml = (
         '<?xml version="1.0" encoding="UTF-8"?>\n'
         '<com.cloudbees.hudson.plugins.folder.Folder plugin="cloudbees-folder">\n'
-        f'  <description>{description}</description>\n'
+        f'  <description>{xml_escape(description)}</description>\n'
         '  <properties/>\n'
         '  <views>\n'
         '    <hudson.model.AllView>\n'
@@ -1726,8 +1789,7 @@ def jenkins_replay_pipeline(
 
     _, error = _jenkins.post(
         f"{path}/{build_number}/replay/run",
-        data=f"json={json.dumps({'mainScript': script})}",
-        content_type="application/x-www-form-urlencoded",
+        form={"mainScript": script, "json": json.dumps({"mainScript": script})},
         session_name=session_name,
     )
     if error:
@@ -1875,8 +1937,7 @@ def jenkins_run_groovy_script(
     """
     data, error = _jenkins.post(
         "/scriptText",
-        data=f"script={script}",
-        content_type="application/x-www-form-urlencoded",
+        form={"script": script},
         session_name=session_name,
     )
     if error:

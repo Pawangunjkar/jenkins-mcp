@@ -1,7 +1,7 @@
 """
 Jenkins REST API Client for Jenkins MCP Server.
 
-Author: Pawan Gunjkar (pawangunjkar@gamil.com)
+Author: Pawan Gunjkar (pawangunjkar@gmail.com)
 
 Handles all HTTP communication with Jenkins servers:
 - Basic authentication with API tokens
@@ -275,19 +275,59 @@ class JenkinsClient:
         except Exception as e:
             return None, f"❌ Request failed: {str(e)}"
 
-    def post(
+    def get_text(
+        self,
+        path: str,
+        session_name: str = "default",
+        params: Optional[dict] = None,
+        keep: str = "head",
+        max_size: int = MAX_OUTPUT_SIZE,
+    ) -> tuple[Optional[str], dict, Optional[str]]:
+        """
+        GET a text resource and return (text, response_headers, error).
+
+        keep='tail' keeps the END of an oversized body (useful for build logs,
+        where the failure is usually at the bottom); keep='head' keeps the start.
+        """
+        session, error = self._get_session(session_name)
+        if error:
+            return None, {}, error
+
+        try:
+            response = session.client.get(path, params=params, headers={"Accept": "*/*"})
+            response.raise_for_status()
+            session.last_used = time.time()
+            session.request_count += 1
+            text = response.text
+            if len(text) > max_size:
+                if keep == "tail":
+                    text = (
+                        f"... [OUTPUT TRUNCATED — showing the last {max_size} of {len(response.text)} characters]\n\n"
+                        + text[-max_size:]
+                    )
+                else:
+                    text = text[:max_size] + f"\n\n... [OUTPUT TRUNCATED — {len(response.text)} characters total]"
+            return text, dict(response.headers), None
+        except httpx.HTTPStatusError as e:
+            return None, {}, f"❌ HTTP {e.response.status_code}: {e.response.reason_phrase} — {path}"
+        except Exception as e:
+            return None, {}, f"❌ Request failed: {str(e)}"
+
+    def post_response(
         self,
         path: str,
         session_name: str = "default",
         data: Optional[str] = None,
+        form: Optional[dict] = None,
         params: Optional[dict] = None,
         content_type: Optional[str] = None,
-        expect_json: bool = False,
-    ) -> tuple[Optional[Any], Optional[str]]:
+    ) -> tuple[Optional[httpx.Response], Optional[str]]:
         """
-        Perform a POST request with CSRF crumb.
+        Perform a POST request with CSRF crumb and return (response, error).
 
-        Returns (data, error).
+        Use `form` for application/x-www-form-urlencoded bodies: values are encoded
+        properly, so characters such as '&', '+', '%' and newlines survive intact.
+        Use `data` (with content_type) for raw XML/JSON bodies.
         """
         session, error = self._get_session(session_name)
         if error:
@@ -299,37 +339,28 @@ class JenkinsClient:
         if session.crumb_header and session.crumb_value:
             headers[session.crumb_header] = session.crumb_value
 
-        if content_type:
+        if content_type and form is None:
             headers["Content-Type"] = content_type
 
+        def send() -> httpx.Response:
+            if form is not None:
+                return session.client.post(path, data=form, params=params, headers=headers)
+            return session.client.post(path, content=data, params=params, headers=headers)
+
         try:
-            response = session.client.post(
-                path,
-                content=data,
-                params=params,
-                headers=headers,
-            )
+            response = send()
 
             # If we get a 403, try refreshing the crumb and retry once
             if response.status_code == 403 and session.crumb_header:
                 self._refresh_crumb(session)
                 if session.crumb_header and session.crumb_value:
                     headers[session.crumb_header] = session.crumb_value
-                    response = session.client.post(
-                        path,
-                        content=data,
-                        params=params,
-                        headers=headers,
-                    )
+                    response = send()
 
             response.raise_for_status()
             session.last_used = time.time()
             session.request_count += 1
-
-            if expect_json and response.text.strip():
-                return response.json(), None
-
-            return response.text, None
+            return response, None
 
         except httpx.HTTPStatusError as e:
             body = ""
@@ -340,6 +371,38 @@ class JenkinsClient:
             return None, f"❌ HTTP {e.response.status_code}: {e.response.reason_phrase} — {path}\n{body}".strip()
         except Exception as e:
             return None, f"❌ Request failed: {str(e)}"
+
+    def post(
+        self,
+        path: str,
+        session_name: str = "default",
+        data: Optional[str] = None,
+        params: Optional[dict] = None,
+        content_type: Optional[str] = None,
+        expect_json: bool = False,
+        form: Optional[dict] = None,
+    ) -> tuple[Optional[Any], Optional[str]]:
+        """
+        Perform a POST request with CSRF crumb.
+
+        Returns (data, error).
+        """
+        response, error = self.post_response(
+            path,
+            session_name=session_name,
+            data=data,
+            form=form,
+            params=params,
+            content_type=content_type,
+        )
+        if error:
+            return None, error
+        if expect_json and response.text.strip():
+            try:
+                return response.json(), None
+            except Exception:
+                return response.text, None
+        return response.text, None
 
     # ================================================================
     # Jenkins Path Helpers
@@ -357,6 +420,18 @@ class JenkinsClient:
         """
         parts = job_name.strip("/").split("/")
         return "/job/" + "/job/".join(url_quote(p, safe="") for p in parts)
+
+    @staticmethod
+    def seg(value: str) -> str:
+        """URL-encode one path segment (view, node, credential, store, or domain name)."""
+        return url_quote(str(value), safe="")
+
+    @staticmethod
+    def node_path(node_name: str) -> str:
+        """Return '/computer/<name>' with the built-in node aliases normalised."""
+        if node_name.strip().lower() in ("(built-in)", "(master)", "master", "built-in"):
+            return "/computer/(built-in)"
+        return "/computer/" + url_quote(node_name.strip(), safe="")
 
     # ================================================================
     # Session Info

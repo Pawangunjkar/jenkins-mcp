@@ -1,7 +1,7 @@
 """
 Credential Store for Jenkins MCP Server.
 
-Author: Pawan Gunjkar (pawangunjkar@gamil.com)
+Author: Pawan Gunjkar (pawangunjkar@gmail.com)
 
 Manages Jenkins connection credentials with a layered lookup strategy:
 1. Environment variables (JENKINS_URL, JENKINS_USERNAME, JENKINS_API_TOKEN)
