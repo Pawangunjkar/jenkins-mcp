@@ -18,7 +18,7 @@ from urllib.parse import quote as url_quote
 
 import httpx
 
-from credential_store import CredentialStore, JenkinsCredentials
+from jenkins_mcp.credential_store import CredentialStore, JenkinsCredentials
 
 
 # Constants

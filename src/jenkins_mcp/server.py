@@ -18,8 +18,8 @@ import json
 from xml.sax.saxutils import escape as xml_escape, quoteattr as xml_quoteattr
 from mcp.server.fastmcp import FastMCP
 
-from jenkins_client import JenkinsClient
-from credential_store import CredentialStore
+from jenkins_mcp.jenkins_client import JenkinsClient
+from jenkins_mcp.credential_store import CredentialStore
 
 # ============================================================
 # Initialize MCP Server

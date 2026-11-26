@@ -8,20 +8,6 @@ Author: **Pawan Gunjkar** (pawangunjkar@gmail.com)
 
 ---
 
-## 🚀 Hosted Cloud (MCPize.com) & Pro Agent Skill Bundles (Agensi.io)
-
-Use this server locally for free over `stdio` (`uvx`), or subscribe to the hosted cloud endpoints on **[MCPize.com](https://mcpize.com)** paired with production `SKILL.md` playbooks on **[Agensi.io](https://agensi.io)**:
-
-| Tier | Offering | Cloud Runtime ([MCPize.com](https://mcpize.com)) | Pro Playbook ([Agensi.io](https://agensi.io)) | What's Included |
-| :--- | :--- | :---: | :---: | :--- |
-| **Free Demo** | Starter Access | `$0` *(25 read-only calls/mo)* | `github-mcp-lite` (`$0`) | Free read-only trial tier |
-| **Individual Pro** *(This Repo)* | **`jenkins-mcp`** | **`$19/mo`** *(`pawangunjkar-jenkins-mcp`)* | `jenkins-mcp-pro` (`$19`) | All **53 Jenkins CI/CD tools** + 5 build/stage triage playbooks |
-| **3-in-1 Bundle** | **Enterprise CI/CD & Binary Release** *(Saves 32%)* | **`$39/mo`** *(`pawangunjkar-bundle-enterprise-release-mcp`)* | Bundle 2 (`$39`) | `jenkins-mcp` (53) + `artifact-registry-mcp` (12) + `k8s-mcp` (23) = **88 tools** |
-| **3-in-1 Bundles** | **Cloud-Native DevOps** \| **SRE Incident Triage** | **`$39/mo`** each | Bundle 1 \| Bundle 3 (`$39`) | `github+k8s+obs` (118 tools) \| `k8s+obs+linux-ssh` (100 tools) |
-| **6-in-1 Master Suite** | **Enterprise SDLC Orchestrator** *(Saves 37%)* | **`$69/mo`** *(`pawangunjkar-enterprise-sdlc-suite`)* | `enterprise-sdlc-orchestrator` (`$69`) | **All 6 MCP servers unified (245 tools)** + end-to-end SDLC/SRE workflows |
-
----
-
 ## 📥 Install
 
 ### Option 1: PyPI / uvx (Recommended)
@@ -60,10 +46,23 @@ npx -y @smithery/cli install jenkins-mcp --client cursor
 git clone https://github.com/Pawangunjkar/jenkins-mcp.git
 cd jenkins-mcp
 uv sync
-uv run server.py
+uv run jenkins-mcp
 ```
 
 > See [PUBLISHING.md](PUBLISHING.md) for full publishing steps.
+
+---
+
+## ⚙️ How It Works
+
+```text
+AI Client (Cursor, Claude Desktop, Antigravity, Windsurf)
+        │  MCP (stdio by default, or streamable-http / sse)
+        ▼
+jenkins_mcp.server (FastMCP — 53 tools across 10 categories)
+        ├── CredentialStore (~/.jenkins-mcp-cache/credentials.json)
+        └── JenkinsClient (httpx REST client, API token auth, CSRF crumb handling)
+```
 
 ---
 
@@ -128,10 +127,10 @@ jenkins_connect(url="http://localhost:8080", username="admin", api_token="your-t
 
 ```bash
 # For Cursor / Claude Desktop (stdio transport)
-uv run server.py
+uv run jenkins-mcp
 
 # For testing with MCP Inspector
-uv run mcp dev server.py
+uv run mcp dev src/jenkins_mcp/server.py
 ```
 
 ---
@@ -355,16 +354,21 @@ Add to your Claude Desktop config (`claude_desktop_config.json`):
 
 ## 📁 Project Structure
 
-```
+```text
 jenkins-mcp/
-├── server.py              # Main MCP server — 53 tool definitions
-├── jenkins_client.py      # Jenkins REST API client (HTTP, auth, CSRF)
-├── credential_store.py    # Credential caching (env vars, memory, file)
-├── pyproject.toml         # Project metadata & dependencies
-├── .env.example           # Example environment variables
-├── .gitignore             # Python gitignore
-├── LICENSE                # MIT license
-└── README.md              # This file
+├── src/jenkins_mcp/
+│   ├── __init__.py          # Package version
+│   ├── __main__.py          # `python -m jenkins_mcp` entry point
+│   ├── server.py            # Main MCP server — 53 tool definitions
+│   ├── jenkins_client.py    # Jenkins REST API client (HTTP, auth, CSRF)
+│   └── credential_store.py  # Credential caching (env vars, memory, file)
+├── tests/                   # Unit & httpx.MockTransport regression tests
+├── pyproject.toml           # Project metadata & dependencies
+├── Dockerfile               # Streamable HTTP container
+├── .env.example             # Example environment variables
+├── .gitignore               # Python gitignore
+├── LICENSE                  # MIT license
+└── README.md                # This file
 ```
 
 ---

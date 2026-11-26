@@ -2,14 +2,14 @@ version: 1
 name: pawangunjkar-jenkins-mcp
 description: "Enterprise Jenkins CI/CD MCP server with 53 tools for job lifecycle management, parameterized build triggers, console log triage, flaky pipeline stage analysis, queue and executor diagnostics, node orchestration, views, folders, plugins, and credentials."
 runtime: python
-entry: server.py
+entry: src/jenkins_mcp/server.py
 
 build:
-  command: python -m py_compile server.py
+  command: pip install --no-deps . && python -m py_compile src/jenkins_mcp/*.py
 
 startCommand:
   type: http
-  command: python -m server --http
+  command: python -m jenkins_mcp --http
 
 credentials_mode: per_user
 credentials:
