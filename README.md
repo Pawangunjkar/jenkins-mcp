@@ -18,6 +18,15 @@ Author: **Pawan Gunjkar** (pawangunjkar@gmail.com)
 uvx --from git+https://github.com/Pawangunjkar/jenkins-mcp jenkins-mcp
 ```
 
+**Windows says "An Application Control policy has blocked this file"?** Smart App Control blocks the small `.exe` that
+`uvx` creates. Start the server through Python instead:
+
+```bash
+uvx --from git+https://github.com/Pawangunjkar/jenkins-mcp python -m jenkins_mcp
+```
+
+In a JSON config, use `"args": ["--from", "git+https://github.com/Pawangunjkar/jenkins-mcp", "python", "-m", "jenkins_mcp"]`.
+
 **Cursor / Claude Desktop** — add to `.cursor/mcp.json`:
 
 ```json
