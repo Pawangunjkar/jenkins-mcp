@@ -20,6 +20,7 @@ from mcp.server.fastmcp import FastMCP
 
 from jenkins_mcp.jenkins_client import JenkinsClient
 from jenkins_mcp.credential_store import CredentialStore
+from jenkins_mcp.safety import confirm_first, install, run
 
 # ============================================================
 # Initialize MCP Server
@@ -32,6 +33,20 @@ mcp = FastMCP(
         "Use jenkins_connect to establish a session first (or set JENKINS_URL/JENKINS_USERNAME/JENKINS_API_TOKEN env vars). "
         "Provides 53 tools across 10 categories: jobs, builds, pipelines, nodes, queue, views, "
         "credentials, plugins, folders, and system administration."
+    ),
+)
+
+# In read-only mode (MCP_READ_ONLY=true) only the read and local tools are registered.
+install(
+    mcp,
+    read=(
+        "jenkins_status", "jenkins_list_*", "jenkins_get_*", "jenkins_system_info",
+    ),
+    local=(
+        "jenkins_connect", "jenkins_disconnect", "jenkins_save_credentials",
+    ),
+    destructive=(
+        "jenkins_stop_build", "jenkins_cancel_queue_item", "jenkins_disable_node",
     ),
 )
 
@@ -341,6 +356,7 @@ def jenkins_create_job(
 
 
 @mcp.tool()
+@confirm_first("delete the job \"{job_name}\" with its whole build history.")
 def jenkins_delete_job(job_name: str, session_name: str = "default") -> str:
     """
     Delete a Jenkins job permanently.
@@ -470,6 +486,7 @@ def jenkins_get_job_config(job_name: str, session_name: str = "default") -> str:
 
 
 @mcp.tool()
+@confirm_first("replace the configuration of the job \"{job_name}\" with:\n{config_xml}")
 def jenkins_update_job_config(
     job_name: str,
     config_xml: str,
@@ -701,6 +718,7 @@ def jenkins_stop_build(
 
 
 @mcp.tool()
+@confirm_first("delete build #{build_number} of \"{job_name}\".")
 def jenkins_delete_build(
     job_name: str,
     build_number: int,
@@ -1222,6 +1240,7 @@ def jenkins_create_view(
 
 
 @mcp.tool()
+@confirm_first("delete the view \"{view_name}\".")
 def jenkins_delete_view(view_name: str, session_name: str = "default") -> str:
     """
     Delete a Jenkins view.
@@ -1437,6 +1456,7 @@ def jenkins_create_credential(
 
 
 @mcp.tool()
+@confirm_first("delete the credential \"{credential_id}\" (store: {store}, domain: {domain}). Jobs that use it will fail.")
 def jenkins_delete_credential(
     credential_id: str,
     domain: str = "_",
@@ -1554,6 +1574,7 @@ def jenkins_get_plugin_info(plugin_name: str, session_name: str = "default") -> 
 
 
 @mcp.tool()
+@confirm_first("install the plugin \"{plugin_name}\" (version: \"{version}\"; empty means the latest).")
 def jenkins_install_plugin(
     plugin_name: str,
     version: str = "",
@@ -1858,6 +1879,7 @@ def jenkins_system_info(session_name: str = "default") -> str:
 
 
 @mcp.tool()
+@confirm_first("restart Jenkins (safe={safe}; when safe is False, running builds are aborted).")
 def jenkins_restart(safe: bool = True, session_name: str = "default") -> str:
     """
     Restart the Jenkins server.
@@ -1882,6 +1904,7 @@ def jenkins_restart(safe: bool = True, session_name: str = "default") -> str:
 
 
 @mcp.tool()
+@confirm_first("stop Jenkins from starting any new builds.")
 def jenkins_quiet_down(session_name: str = "default") -> str:
     """
     Put Jenkins into quiet-down mode (no new builds will be started).
@@ -1917,6 +1940,7 @@ def jenkins_cancel_quiet_down(session_name: str = "default") -> str:
 
 
 @mcp.tool()
+@confirm_first("run this Groovy script with full Jenkins administrator rights:\n{script}")
 def jenkins_run_groovy_script(
     script: str,
     session_name: str = "default",
@@ -2009,33 +2033,7 @@ async def health_check(_request):
 
 def main() -> None:
     """Console entry point for PyPI / uvx installs and hosted HTTP containers."""
-    transport = os.environ.get("MCP_TRANSPORT", "").strip().lower()
-    if not transport:
-        if "--http" in sys.argv:
-            transport = "streamable-http"
-        elif os.environ.get("K_SERVICE"):
-            transport = "streamable-http"
-        else:
-            transport = "stdio"
-
-    if transport in ("http", "streamable-http", "sse"):
-        port = int(os.environ.get("PORT", "8080"))
-        host = os.environ.get("HOST", "0.0.0.0")
-        mcp.settings.host = host
-        mcp.settings.port = port
-        mcp.settings.stateless_http = True
-        mcp.settings.json_response = True
-        try:
-            from mcp.server.transport_security import TransportSecuritySettings
-            mcp.settings.transport_security = TransportSecuritySettings(
-                enable_dns_rebinding_protection=False,
-            )
-        except ImportError:
-            pass
-        resolved = "sse" if transport == "sse" else "streamable-http"
-        mcp.run(transport=resolved)
-    else:
-        mcp.run(transport="stdio")
+    run(mcp)
 
 
 if __name__ == "__main__":

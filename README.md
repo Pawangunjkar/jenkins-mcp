@@ -2,6 +2,8 @@
 
 > **MCP server for Jenkins CI/CD operations — 53 tools for job management, builds, pipelines, nodes, credentials, plugins, and more.**
 
+[![Tests](https://github.com/Pawangunjkar/jenkins-mcp/actions/workflows/tests.yml/badge.svg)](https://github.com/Pawangunjkar/jenkins-mcp/actions/workflows/tests.yml)
+
 A comprehensive [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server that exposes the full Jenkins REST API as AI-ready tools. Connect your AI assistant (Cursor, Claude Desktop, or any MCP client) to manage Jenkins servers through natural language.
 
 Author: **Pawan Gunjkar** (pawangunjkar@gmail.com)
@@ -10,10 +12,10 @@ Author: **Pawan Gunjkar** (pawangunjkar@gmail.com)
 
 ## 📥 Install
 
-### Option 1: PyPI / uvx (Recommended)
+### Option 1: Run with uvx (recommended)
 
 ```bash
-uvx jenkins-mcp
+uvx --from git+https://github.com/Pawangunjkar/jenkins-mcp jenkins-mcp
 ```
 
 **Cursor / Claude Desktop** — add to `.cursor/mcp.json`:
@@ -23,7 +25,7 @@ uvx jenkins-mcp
   "mcpServers": {
     "jenkins": {
       "command": "uvx",
-      "args": ["jenkins-mcp"],
+      "args": ["--from", "git+https://github.com/Pawangunjkar/jenkins-mcp", "jenkins-mcp"],
       "env": {
         "JENKINS_URL": "http://localhost:8080",
         "JENKINS_USERNAME": "admin",
@@ -34,13 +36,7 @@ uvx jenkins-mcp
 }
 ```
 
-### Option 2: Smithery
-
-```bash
-npx -y @smithery/cli install jenkins-mcp --client cursor
-```
-
-### Option 3: Clone from GitHub
+### Option 2: Clone from GitHub
 
 ```bash
 git clone https://github.com/Pawangunjkar/jenkins-mcp.git
@@ -264,7 +260,7 @@ Add to your Cursor MCP settings (`.cursor/mcp.json`):
   "mcpServers": {
     "jenkins": {
       "command": "uvx",
-      "args": ["jenkins-mcp"],
+      "args": ["--from", "git+https://github.com/Pawangunjkar/jenkins-mcp", "jenkins-mcp"],
       "env": {
         "JENKINS_URL": "http://localhost:8080",
         "JENKINS_USERNAME": "admin",
@@ -284,7 +280,7 @@ Add to your Claude Desktop config (`claude_desktop_config.json`):
   "mcpServers": {
     "jenkins": {
       "command": "uvx",
-      "args": ["jenkins-mcp"],
+      "args": ["--from", "git+https://github.com/Pawangunjkar/jenkins-mcp", "jenkins-mcp"],
       "env": {
         "JENKINS_URL": "http://localhost:8080",
         "JENKINS_USERNAME": "admin",
@@ -296,6 +292,18 @@ Add to your Claude Desktop config (`claude_desktop_config.json`):
 ```
 
 ---
+
+## Safety
+
+- **Read-only mode:** set `MCP_READ_ONLY=true` and only the 28 tools that cannot change anything remotely are
+  offered. The other 25 are not registered at all, so the assistant cannot call them.
+- **Preview first:** these return a preview and do nothing until they are called again with `confirm=true`:
+  `jenkins_delete_job`, `jenkins_update_job_config`, `jenkins_delete_build`, `jenkins_delete_view`, `jenkins_delete_credential`, `jenkins_install_plugin`, `jenkins_restart`, `jenkins_quiet_down`, `jenkins_run_groovy_script`.
+- **Tool annotations:** every tool tells the client whether it only reads or can destroy something, so clients can
+  ask before running it.
+- **HTTP mode is private by default:** it listens on `127.0.0.1`. Any other address needs `MCP_AUTH_TOKEN`, and clients
+  must send `Authorization: Bearer <token>`. For Docker: `docker run -e MCP_AUTH_TOKEN=... -p 127.0.0.1:8080:8080 ...`.
+  Set `MCP_ALLOW_UNAUTHENTICATED=true` only behind a gateway that already checks callers.
 
 ## 💡 Example Usage
 

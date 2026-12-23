@@ -62,7 +62,7 @@ class JenkinsTestCase(unittest.TestCase):
 class EncodingTests(JenkinsTestCase):
     def test_groovy_script_is_form_encoded(self):
         script = 'def a = 1 + 2 && true; println "100% done & ok"'
-        server.jenkins_run_groovy_script(script)
+        server.jenkins_run_groovy_script(script, confirm=True)
         request = self.fake.requests[-1]
         self.assertEqual(request.url.path, "/scriptText")
         self.assertEqual(self.fake.form()["script"], [script])
@@ -98,9 +98,9 @@ class EncodingTests(JenkinsTestCase):
         self.assertNotIn("StoreImpl", body)
 
     def test_path_segments_are_url_encoded(self):
-        server.jenkins_delete_view("My View/2")
+        server.jenkins_delete_view("My View/2", confirm=True)
         self.assertEqual(self.fake.requests[-1].url.raw_path, b"/view/My%20View%2F2/doDelete")
-        server.jenkins_delete_credential("id#1", domain="_", store="system")
+        server.jenkins_delete_credential("id#1", domain="_", store="system", confirm=True)
         self.assertEqual(
             self.fake.requests[-1].url.raw_path,
             b"/credentials/store/system/domain/_/credential/id%231/doDelete",
@@ -111,7 +111,7 @@ class EncodingTests(JenkinsTestCase):
         self.assertIn("<description>R&amp;D &lt;core&gt;</description>", self.fake.requests[-1].content.decode())
 
     def test_plugin_name_validated(self):
-        out = server.jenkins_install_plugin('git" /><evil')
+        out = server.jenkins_install_plugin('git" /><evil', confirm=True)
         self.assertIn("Invalid plugin name", out)
         self.assertEqual(self.fake.requests, [])
 

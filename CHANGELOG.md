@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+### Security
+- **HTTP mode no longer listens on every network interface without a password.** The default address is
+  `127.0.0.1`; any other address needs `MCP_AUTH_TOKEN` (or an explicit `MCP_ALLOW_UNAUTHENTICATED=true`).
+  Docker and Cloud Run users must set one of them. Localhost mode also rejects foreign `Host` headers.
+- **`MCP_READ_ONLY=true`** registers only tools that cannot change anything remotely.
+- All tools carry MCP annotations (`readOnlyHint`, `destructiveHint`).
+- Locked libraries with published security fixes were updated (checked with `deps-mcp`).
+- These now return a preview until called with `confirm=true`: `jenkins_delete_job`, `jenkins_update_job_config`, `jenkins_delete_build`, `jenkins_delete_view`, `jenkins_delete_credential`, `jenkins_install_plugin`, `jenkins_restart`, `jenkins_quiet_down`, `jenkins_run_groovy_script`.
+- README install commands use this repository. `uvx jenkins-mcp` installs an unrelated PyPI package.
+
 ### Fixed
 - **Enable/disable node toggled blindly.** `jenkins_enable_node` and `jenkins_disable_node` read the node's
   state first; calling "enable" on an online node (or "disable" on an offline one) no longer flips it.
